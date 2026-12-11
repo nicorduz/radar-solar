@@ -73,7 +73,7 @@ const PAGES = {
   licitaciones: { label: 'Licitaciones', icon: 'doc' },
   demanda: { label: 'Respuesta a la demanda', short: 'Demanda', icon: 'bolt' },
   inteligencia: { label: 'Inteligencia profunda', short: 'Inteligencia', icon: 'target' },
-  propietarios: { label: 'Monetiza tu inmueble', short: 'Inmueble', icon: 'building' },
+  propietarios: { label: 'Estructuración de proyectos', short: 'Estructurar', icon: 'layers' },
 };
 // El inversionista ve las mismas secciones con nombres de su oficio
 const LABELS = {
