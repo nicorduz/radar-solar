@@ -75,7 +75,7 @@ export default function Propietarios() {
           <h2 id="pr-sk-t" className="pr-h">La energía como activo y como flujo</h2>
           <p>Con medidores inteligentes y equipos conectados, cada kWh que se produce, se guarda o se deja de consumir tiene un dato y un precio. Eso permite firmar contratos sobre él y financiarlo como cualquier otro activo.</p>
           <p>El capital que hoy está quieto en un techo sin uso, en una batería de respaldo o en un aire acondicionado que se puede apagar media hora se vuelve un flujo: ahorro para quien consume, canon para quien pone el espacio, ingreso para quien mueve su consumo y retorno para quien invierte.</p>
-          <ul className="pr-ley"><li><i className="E" />Energía</li><li><i className="M" />Dinero</li><li><i className="D" />Datos y contratos</li></ul>
+          <ul className="pr-ley"><li><i className="E" />Energía</li><li><i className="M" />Dinero, con el orden de los pagos</li><li><i className="D" />Datos y contratos</li></ul>
         </div>
         <div className="pr-sk-fig"><Flujos {...SKETCH} oscuro titulo="Activos de energía, Talera al centro, y flujos de capital, energía, datos y pagos hacia inversionistas, mercado y dueños" /></div>
       </section>
@@ -92,7 +92,10 @@ export default function Propietarios() {
           {ESTRUCTURAS.map((x) => <button key={x.k} role="tab" aria-selected={est === x.k} className={est === x.k ? 'on' : ''} onClick={() => setEst(x.k)}>{x.corto}</button>)}
         </div>
         <div className="pr-est-c" role="tabpanel" aria-label={E.t}>
-          <div className="pr-est-fig"><Flujos actores={E.actores} flujos={E.flujos} ver={ver} titulo={`Flujos de energía y dinero: ${E.t}`} /></div>
+          <div className="pr-est-fig">
+            <Flujos actores={E.actores} flujos={E.flujos} ver={ver} titulo={`Flujos de energía y dinero: ${E.t}`} />
+            <ul className="pr-ley"><li><i className="E" />Energía</li><li><i className="E2" />Energía de la red</li><li><i className="M" />Dinero (al mes)</li><li><i className="D" />Datos y contratos</li></ul>
+          </div>
           <div className="pr-est-d">
             <h3>{E.t}</h3>
             <p>{E.que}</p>
