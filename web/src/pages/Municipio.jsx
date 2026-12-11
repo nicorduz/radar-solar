@@ -14,6 +14,7 @@ const ORDEN = {
   desarrollador: ['puntaje', 'red', 'energia', 'retorno', 'ia', 'mercado', 'licitaciones', 'industrias', 'instaladores', 'vivienda', 'clientes', 'proyectos'],
   servicios: ['puntaje', 'mercado', 'red', 'instaladores', 'ia', 'energia', 'industrias', 'clientes', 'licitaciones', 'retorno', 'vivienda', 'proyectos'],
   demanda: ['puntaje', 'industrias', 'energia', 'clientes', 'mercado', 'ia', 'red', 'retorno', 'vivienda', 'instaladores', 'proyectos', 'licitaciones'],
+  propietario: ['puntaje', 'energia', 'red', 'retorno', 'clientes', 'industrias', 'mercado', 'ia', 'vivienda', 'instaladores', 'proyectos', 'licitaciones'],
 };
 ORDEN.instalador.splice(3, 0, 'industrias');
 ORDEN.proveedor.splice(5, 0, 'industrias');
@@ -75,7 +76,7 @@ export default function Municipio({ code }) {
     saidi: ['Horas sin luz al año', m.saidi != null ? `${fmt(m.saidi, 1)} h` : 's/d', `promedio de ${m.or_name} en 2024`],
     cap: ['Capacidad de conexión', m.cap_mw != null ? `${fmt(m.cap_mw, 1)} MW` : 's/d', 'mejor subestación a 30 km (2026)'],
   };
-  const kpis = ({ instalador: ['tarifa', 'viv', 'dna', 'turismo'], proveedor: ['inst', 'agpe', 'viv', 'tarifa'], desarrollador: ['ghi', 'sub', 'cap', 'tarifa_com'], servicios: ['agpe', 'solar30', 'upme', 'inst'], demanda: ['tarifa_com', 'dna', 'turismo', 'viv'] }[profile] || ['tarifa', 'viv', 'ghi', 'dna']).map((k) => KPIS[k]);
+  const kpis = ({ instalador: ['tarifa', 'viv', 'dna', 'turismo'], proveedor: ['inst', 'agpe', 'viv', 'tarifa'], desarrollador: ['ghi', 'sub', 'cap', 'tarifa_com'], servicios: ['agpe', 'solar30', 'upme', 'inst'], demanda: ['tarifa_com', 'dna', 'turismo', 'viv'], propietario: ['tarifa_com', 'ghi', 'sub', 'dna'] }[profile] || ['tarifa', 'viv', 'ghi', 'dna']).map((k) => KPIS[k]);
 
   const getPitch = async () => {
     setPitchBusy(true);

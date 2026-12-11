@@ -166,6 +166,20 @@ export const PROFILES = {
     weights: { flexibles: 35, consumo: 15, tamano: 15, comercio: 15, calor: 10, hoteles: 10 },
     metrics: ['score', 'ci_alta', 'nores12_m2', 'temp', 'tarifa_com'],
   },
+  propietario: {
+    label: 'Propietario de inmuebles', short: 'Propietario', segments: false, gate: (m) => (m.nores12_m2 || 0) / 200 + (m.pop || 0) / 20000,
+    desc: 'Dónde un techo, un terreno o un edificio vale más con energía: tarifa alta, buen sol, red cerca para conectar y cortes que hacen valioso el respaldo.',
+    factors: {
+      tarifa_ci: { label: 'Tarifa comercial (valor de la energía)', get: (m) => m.tarifa_com ?? m.tarifa },
+      radiacion: { label: 'Radiación solar', get: (m) => m.ghi },
+      red: { label: 'Cercanía a subestación', get: (m) => (m.sub_km == null ? null : -m.sub_km) },
+      capacidad: { label: 'Capacidad de conexión a 30 km (UPME)', get: (m) => L(m.cap_mw) },
+      contingencias: { label: 'Cortes de red', get: (m) => m.dna_1k },
+      comercio: { label: 'Comercio y obra no residencial', get: (m) => L(m.nores12_m2) },
+    },
+    weights: { tarifa_ci: 30, radiacion: 20, red: 10, capacidad: 15, contingencias: 10, comercio: 15 },
+    metrics: ['score', 'tarifa_com', 'ghi', 'sub_km', 'cap_mw', 'dna_1k'],
+  },
 };
 export const PROFILE_KEYS = Object.keys(PROFILES);
 

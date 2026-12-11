@@ -8,7 +8,7 @@
 import { db } from './db.js';
 import { hashPassword, passwordProblem, validateUsername } from './auth.js';
 const [cmd, a, b, c, d] = process.argv.slice(2);
-const PERFILES = ['todos', 'instalador', 'proveedor', 'desarrollador', 'servicios', 'demanda'];
+const PERFILES = ['todos', 'instalador', 'proveedor', 'desarrollador', 'servicios', 'demanda', 'propietario'];
 const fail = (m) => { console.error(m); process.exit(1); };
 if (cmd === 'crear') {
   if (!validateUsername(a)) fail('Usuario inválido (3-60 caracteres: letras, números, . _ - @).');
