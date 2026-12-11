@@ -47,7 +47,7 @@ const VM = [
   ['ci_flex', 'Empresas con carga flexible', 'Empresas', 'índice', (m) => num(m.ci_flex), 'sum'],
 ];
 
-// Variables que solo existen por departamento: importaciones de paneles y baterías (DIAN)
+// Variables que solo existen por departamento: importaciones de paneles (DIAN)
 function importaciones() {
   const imp = store.energia.importaciones;
   if (!imp?.dptos) return {};
@@ -61,23 +61,28 @@ const chinaPct = () => {
   const c = p.find((x) => norm(x.pais) === 'china');
   return tot && c ? Math.round((c.usd / tot) * 100) : null;
 };
+const ym = (d) => String(d || '').slice(0, 7);
+const mesSig = (p, k) => { let [y, m] = p.split('-').map(Number); m += k; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return `${y}-${String(m).padStart(2, '0')}`; };
 
 let cache = null;
 function base() {
   const key = `${store.meta.generado}|${store.municipios.length}`;
   if (cache?.key === key) return cache;
   const ms = store.municipios.filter((m) => m.lat != null);
+  const codes = ms.map((m) => m.code);
+  const dps = [...new Set(ms.map((m) => m.dpto))].sort();
+  const idx = Object.fromEntries(dps.map((d, i) => [d, i]));
+  const dpCode = {}; for (const m of ms) dpCode[m.dpto] = String(m.code).slice(0, 2);
+  const dpPop = Array(dps.length).fill(0); ms.forEach((m) => { dpPop[idx[m.dpto]] += m.pop || 0; });
+
   // Puntaje de cada perfil con sus pesos por defecto
   const sc = {};
   for (const p of Object.keys(PROFILES)) { const r = scored(p); sc[p] = r.byCode; }
   const vars = {};
   for (const [k, label, grupo, unidad, get, agg] of VM) vars[k] = { k, label, grupo, unidad, agg, v: ms.map(get) };
   for (const p of Object.keys(PROFILES)) vars[`score_${p}`] = { k: `score_${p}`, label: `Puntaje ${PROFILES[p].short}`, grupo: 'Puntajes de Radar Solar', unidad: '0 a 100', agg: 'mean', v: ms.map((m) => sc[p].get(m.code)?.score ?? null) };
-  const muni = { n: ms.length, ids: ms.map((m) => `${m.name}, ${m.dpto}`), vars };
 
-  // Departamentos
-  const dps = [...new Set(ms.map((m) => m.dpto))].sort();
-  const idx = Object.fromEntries(dps.map((d, i) => [d, i]));
+  // Departamentos: suma o promedio ponderado por población
   const dvars = {};
   for (const [k, V] of Object.entries(vars)) {
     const s = Array(dps.length).fill(0), w = Array(dps.length).fill(0), c = Array(dps.length).fill(0);
@@ -85,37 +90,76 @@ function base() {
     dvars[k] = { ...V, v: s.map((x, j) => (c[j] ? (V.agg === 'sum' ? x : x / w[j]) : null)) };
   }
   const imp = importaciones(), cp = chinaPct();
-  const nota = cp ? `El ${cp} % de lo importado viene de China.` : '';
-  const impVar = (k, label, get) => { dvars[k] = { k, label, grupo: 'Comercio exterior', unidad: 'USD', agg: 'sum', nota, v: dps.map((d) => get(imp[norm(d)] || {}) ?? 0) }; }; // sin registro de la DIAN = no importó
-  impVar('imp_usd_2025', 'Importaciones de paneles 2025', (x) => x.usd25 ?? null);
-  impVar('imp_usd_2026', 'Importaciones de paneles 2026 (parcial)', (x) => x.usd26 ?? null);
-  impVar('imp_u_2025', 'Paneles importados 2025 (unidades)', (x) => x.u25 ?? null);
-  const dpto = { n: dps.length, ids: dps, vars: dvars };
+  const notaChina = cp ? `El ${cp} % de lo importado viene de China.` : '';
+  // Importaciones por departamento; en municipios se usa el valor de su departamento (heredado)
+  const impVar = (k, label, unidad, get) => {
+    const v = dps.map((d) => get(imp[norm(d)] || {}) ?? 0); // sin registro de la DIAN = no importó
+    dvars[k] = { k, label, grupo: 'Comercio exterior', unidad, agg: 'sum', nota: notaChina, v };
+    vars[k] = { k, label, grupo: 'Comercio exterior', unidad, agg: 'sum', heredada: true, nota: `Valor de su departamento. ${notaChina}`.trim(), v: ms.map((m) => v[idx[m.dpto]]), vpc: ms.map((m) => { const j = idx[m.dpto]; return dpPop[j] ? (v[j] / dpPop[j]) * 1e4 : null; }) };
+  };
+  impVar('imp_pan_usd', 'Importaciones de paneles (USD)', 'USD', (x) => x.usd25 ?? null);
+  impVar('imp_pan_u', 'Paneles importados (unidades)', 'paneles', (x) => x.u25 ?? null);
+  impVar('imp_pan_usd_2026', 'Importaciones de paneles 2026 (parcial)', 'USD', (x) => x.usd26 ?? null);
+  dvars.imp_pan_usd.label = 'Importaciones de paneles 2025 (USD)'; dvars.imp_pan_u.label = 'Paneles importados 2025 (unidades)';
+  const muni = { n: ms.length, ids: ms.map((m) => `${m.name}, ${m.dpto}`), codes, dptoDe: ms.map((m) => m.dpto), vars };
+  const dpto = { n: dps.length, ids: dps, codes: dps.map((d) => dpCode[d]), vars: dvars };
 
-  // Meses del país
+  // Meses: series por municipio (vivienda, autogeneradores, contratos) y nacionales (importaciones)
   const im = store.energia.importaciones?.mensual || [];
-  const meses = [...new Set(im.map((x) => x.p))].sort();
+  const corte = store.meta.elic_corte || ym(new Date().toISOString());
+  const desde = [mesSig(corte, -23), ...im.map((x) => x.p)].sort()[0];
+  const hasta = [corte, ...im.map((x) => x.p)].sort().at(-1);
+  const meses = []; for (let p = desde; p <= hasta; p = mesSig(p, 1)) meses.push(p);
   const mi = Object.fromEntries(meses.map((p, i) => [p, i]));
-  const serie = () => Array(meses.length).fill(null);
+  const nM = meses.length, vacia = () => Array(nM).fill(null), ceros = () => Array(nM).fill(0);
+  // Series por municipio: code → arreglo de meses
+  const porMuni = { viv12: new Map(), agpe_altas: new Map(), agpe_kwn: new Map(), secop_n: new Map() };
+  const viv0 = mi[mesSig(corte, -23)];
+  for (const m of ms) if (m.viv_serie?.length) { const a = vacia(); m.viv_serie.forEach((x, i) => { const j = viv0 + i + (24 - m.viv_serie.length); if (j >= 0 && j < nM) a[j] = x; }); porMuni.viv12.set(m.code, a); }
+  const sumar = (map, code, j, x) => { if (j == null) return; let a = map.get(code); if (!a) { a = ceros(); map.set(code, a); } a[j] += x; };
+  for (const a of store.red?.agpe_lista || []) { const j = mi[ym(a.desde)]; sumar(porMuni.agpe_altas, a.code, j, 1); sumar(porMuni.agpe_kwn, a.code, j, (a.mw || 0) * 1000); }
+  for (const s of store.secop || []) sumar(porMuni.secop_n, s.code, mi[ym(s.fecha)], 1);
+  const nacional = { imp_pan_usd: vacia(), imp_pan_u: vacia(), imp_bat_usd: vacia() };
+  for (const x of im) { const j = mi[x.p]; if (j == null) continue; nacional.imp_pan_usd[j] = x.pan_usd ?? null; nacional.imp_pan_u[j] = x.pan_u ?? null; nacional.imp_bat_usd[j] = x.bat_usd ?? null; }
+  // Meses con dato para cada serie (fuera de ese rango, nulo)
+  const rango = { viv12: [viv0, mi[corte]], imp_pan_usd: [mi[im[0]?.p], mi[im.at(-1)?.p]] };
+  const recorta = (k, a) => { const r = rango[k] || rango[k.startsWith('imp_') ? 'imp_pan_usd' : ''] ; if (!r) return a; return a.map((x, i) => (i < r[0] || i > r[1] ? null : x)); };
+  // Los dos últimos meses de autogeneradores y contratos pueden tener rezago de registro
+  const rezago = (a) => a.map((x, i) => (i >= nM - 2 ? null : x));
+  const agrega = (k, filtro) => { const a = ceros(); let hay = false; for (const [code, s] of porMuni[k]) if (filtro(code)) { hay = true; s.forEach((x, i) => { if (x != null) a[i] += x; }); } return hay || k !== 'viv12' ? a : vacia(); };
+  const SERIE_META = {
+    viv12: { label: 'Vivienda nueva (licencias del mes)', grupo: 'Construcción', unidad: 'unidades' },
+    agpe_altas: { label: 'Autogeneradores nuevos', grupo: 'Mercado solar', unidad: 'sistemas', nota: 'Por fecha de entrada en operación (PARATEC).' },
+    agpe_kwn: { label: 'Potencia de autogeneración nueva', grupo: 'Mercado solar', unidad: 'kW' },
+    secop_n: { label: 'Contratos públicos solares', grupo: 'Mercado solar', unidad: 'contratos' },
+    imp_pan_usd: { label: 'Importaciones de paneles (USD)', grupo: 'Comercio exterior', unidad: 'USD', nota: notaChina },
+    imp_pan_u: { label: 'Paneles importados (unidades)', grupo: 'Comercio exterior', unidad: 'paneles' },
+    imp_bat_usd: { label: 'Importaciones de baterías (USD)', grupo: 'Comercio exterior', unidad: 'USD' },
+  };
+  // Serie de un lugar: municipio (code), departamento (nombre) o país ('CO'); las importaciones solo existen para el país
+  const serieLugar = (nivel, id, k) => {
+    if (nacional[k]) return nivel === 'pais' ? nacional[k] : null;
+    if (!porMuni[k]) return null;
+    let a;
+    if (nivel === 'muni') a = porMuni[k].get(id) || (k === 'viv12' ? null : ceros());
+    else if (nivel === 'dpto') a = agrega(k, (code) => (ms.find((m) => m.code === code)?.dpto === id));
+    else a = agrega(k, () => true);
+    if (!a) return null;
+    a = recorta(k, a);
+    return k === 'viv12' ? a : rezago(a);
+  };
+  // Autogeneradores nuevos de los últimos 12 meses también como variable por municipio y departamento
+  const ult12 = (arr) => (arr ? arr.slice(-14, -2).reduce((t, x) => t + (x || 0), 0) : 0);
+  for (const [k, label, unidad] of [['agpe_altas', 'Autogeneradores nuevos (12 meses)', 'sistemas'], ['agpe_kwn', 'Potencia de autogeneración nueva (12 meses)', 'kW']]) {
+    vars[k] = { k, label, grupo: 'Mercado solar', unidad, agg: 'sum', v: ms.map((m) => ult12(porMuni[k].get(m.code))) };
+    const d = Array(dps.length).fill(0); ms.forEach((m, i) => { d[idx[m.dpto]] += vars[k].v[i]; });
+    dvars[k] = { ...vars[k], v: d };
+  }
   const mv = {};
-  const addM = (k, label, grupo, unidad, arr, nota) => { mv[k] = { k, label, grupo, unidad, agg: 'sum', v: arr, nota }; };
-  const pan = serie(), panU = serie(), bat = serie();
-  for (const x of im) { pan[mi[x.p]] = x.pan_usd ?? null; panU[mi[x.p]] = x.pan_u ?? null; bat[mi[x.p]] = x.bat_usd ?? null; }
-  addM('imp_pan_usd', 'Importaciones de paneles', 'Comercio exterior', 'USD', pan, cp ? `El ${cp} % viene de China.` : '');
-  addM('imp_pan_u', 'Paneles importados (unidades)', 'Comercio exterior', 'paneles', panU);
-  addM('imp_bat_usd', 'Importaciones de baterías', 'Comercio exterior', 'USD', bat);
-  const an = serie(), ak = serie(), as = serie();
-  for (const a of store.red?.agpe_lista || []) { const j = mi[String(a.desde || '').slice(0, 7)]; if (j == null) continue; an[j] = (an[j] || 0) + 1; ak[j] = (ak[j] || 0) + (a.mw || 0) * 1000; if (/solar/i.test(a.tipo || '')) as[j] = (as[j] || 0) + 1; }
-  const fill0 = (a) => a.map((x, i) => (x == null && i < a.length - 2 ? 0 : x)); // los dos últimos meses pueden tener rezago de registro
-  addM('agpe_altas', 'Autogeneradores nuevos', 'Mercado solar', 'sistemas', fill0(an), 'Por fecha de entrada en operación (PARATEC); los últimos meses pueden tener rezago.');
-  addM('agpe_kw', 'Potencia de autogeneración nueva', 'Mercado solar', 'kW', fill0(ak));
-  addM('agpe_solar', 'Autogeneradores solares nuevos', 'Mercado solar', 'sistemas', fill0(as));
-  const sec = serie();
-  for (const s of store.secop || []) { const j = mi[String(s.fecha || '').slice(0, 7)]; if (j != null) sec[j] = (sec[j] || 0) + 1; }
-  addM('secop', 'Contratos públicos solares', 'Mercado solar', 'contratos', sec.map((x) => x ?? 0));
-  const mes = { n: meses.length, ids: meses, vars: mv, temporal: true };
+  for (const [k, M] of Object.entries(SERIE_META)) mv[k] = { k, ...M, agg: 'sum', v: serieLugar('pais', 'CO', k) };
+  const mes = { n: nM, ids: meses, vars: mv, temporal: true };
 
-  cache = { key, muni, dpto, mes };
+  cache = { key, muni, dpto, mes, serieLugar, SERIE_META, meses, ms, idx };
   return cache;
 }
 
@@ -127,17 +171,42 @@ function nivelDe(b, nivel, pc) {
   const k = `${b.key}|${nivel}`;
   if (pcCache.has(k)) return pcCache.get(k);
   const pop = lv.vars.pop.v, vars = {};
-  for (const [key, V] of Object.entries(lv.vars)) vars[key] = V.agg === 'sum' && key !== 'pop' && !key.startsWith('score_') ? { ...V, label: `${V.label} por 10.000 hab.`, v: V.v.map((x, i) => (x == null || !pop[i] ? null : (x / pop[i]) * 1e4)) } : V;
+  for (const [key, V] of Object.entries(lv.vars)) {
+    if (V.agg !== 'sum' || key === 'pop' || key.startsWith('score_')) { vars[key] = V; continue; }
+    vars[key] = { ...V, label: `${V.label} por 10.000 hab.`, v: V.vpc || V.v.map((x, i) => (x == null || !pop[i] ? null : (x / pop[i]) * 1e4)) };
+  }
   const out = { ...lv, vars };
   pcCache.set(k, out);
   return out;
 }
 
 const NIVELES = { muni: 'Municipios', dpto: 'Departamentos', mes: 'Meses (todo el país)' };
+const ORDEN_NIVEL = ['muni', 'dpto', 'mes'];
+// Catálogo único: cada variable dice en qué comparaciones existe
 export function variables() {
   const b = base();
-  const lista = (lv) => Object.values(b[lv].vars).map((V) => ({ k: V.k, label: V.label, grupo: V.grupo, unidad: V.unidad, nota: V.nota || null, conteo: V.agg === 'sum' && V.k !== 'pop', n: V.v.filter((x) => x != null).length }));
-  return { niveles: Object.fromEntries(Object.entries(NIVELES).map(([k, l]) => [k, { label: l, n: b[k].n, desde: b[k].temporal ? b[k].ids[0] : null, hasta: b[k].temporal ? b[k].ids.at(-1) : null, vars: lista(k) }])) };
+  const cat = new Map();
+  for (const lv of ORDEN_NIVEL) for (const V of Object.values(b[lv].vars)) {
+    const c = cat.get(V.k) || { k: V.k, label: V.label, grupo: V.grupo, unidad: V.unidad, nota: V.nota || null, conteo: V.agg === 'sum' && V.k !== 'pop' && !V.k.startsWith('score_'), niveles: [], heredada: [] };
+    c.niveles.push(lv);
+    if (V.heredada) c.heredada.push(lv);
+    if (!c.nota && V.nota) c.nota = V.nota;
+    cat.set(V.k, c);
+  }
+  return {
+    niveles: Object.fromEntries(ORDEN_NIVEL.map((k) => [k, { label: NIVELES[k], n: b[k].n, desde: b[k].temporal ? b[k].ids[0] : null, hasta: b[k].temporal ? b[k].ids.at(-1) : null }])),
+    vars: [...cat.values()],
+  };
+}
+// Elige dónde comparar: el nivel pedido si todas las variables existen ahí; si no, el primero que las tenga todas;
+// si ninguno, el que tenga más, y avisa cuáles quedan por fuera
+function elegirNivel(b, keys, pedido) {
+  const tiene = (lv) => keys.filter((k) => b[lv].vars[k]);
+  const todos = ORDEN_NIVEL.filter((lv) => tiene(lv).length === keys.length);
+  let nivel = todos.includes(pedido) ? pedido : todos[0];
+  if (!nivel) nivel = [...ORDEN_NIVEL].sort((x, y) => tiene(y).length - tiene(x).length)[0];
+  const posibles = ORDEN_NIVEL.filter((lv) => tiene(lv).length >= Math.min(2, keys.length));
+  return { nivel, posibles, todos, faltan: keys.filter((k) => !b[nivel].vars[k]) };
 }
 
 // ---------------- Estadística ----------------
@@ -221,9 +290,11 @@ function modelo(lv, entradas, salida, lags = {}) {
   return { n, r2: Math.round(Math.max(0, 1 - sse / sst) * 1000) / 1000, beta: Object.fromEntries(entradas.map((k, j) => [k, Math.round(beta[j] * 1000) / 1000])) };
 }
 
-export function analizar({ nivel = 'muni', entradas = [], salidas = [], pc = false }) {
-  const b = base(), lv = nivelDe(b, nivel, pc);
-  if (!lv) throw Object.assign(new Error('Nivel no válido'), { status: 400 });
+export function analizar({ nivel: pedido = 'muni', entradas = [], salidas = [], pc = false }) {
+  const b = base();
+  const pedidas = [...new Set([...entradas, ...salidas].filter((k) => typeof k === 'string'))];
+  const eleccion = elegirNivel(b, pedidas, pedido);
+  const nivel = eleccion.nivel, lv = nivelDe(b, nivel, pc);
   const ok = (k) => typeof k === 'string' && lv.vars[k];
   entradas = [...new Set(entradas.filter(ok))].slice(0, 12);
   salidas = [...new Set(salidas.filter(ok))].filter((k) => !entradas.includes(k)).slice(0, 4);
@@ -238,17 +309,17 @@ export function analizar({ nivel = 'muni', entradas = [], salidas = [], pc = fal
   // Relaciones entre las mismas entradas (para ver cuáles dicen casi lo mismo)
   const entre = [];
   for (let i = 0; i < entradas.length; i++) for (let j = i + 1; j < entradas.length; j++) { const c = corr(lv, entradas[i], entradas[j]); if (c.r != null && Math.abs(c.r) >= 0.5 && c.p != null && c.p <= 0.05) entre.push({ a: entradas[i], b: entradas[j], r: c.r }); }
-  return { nivel, pc: !!pc && !lv.temporal, n: lv.n, temporal: !!lv.temporal, entradas, salidas, enlaces, modelos, entre, nombres: Object.fromEntries([...entradas, ...salidas].map((k) => [k, lv.vars[k].label])) };
+  return { nivel, posibles: eleccion.posibles, completos: eleccion.todos, faltan: eleccion.faltan, pc: !!pc && !lv.temporal, n: lv.n, temporal: !!lv.temporal, entradas, salidas, enlaces, modelos, entre, nombres: Object.fromEntries([...entradas, ...salidas].map((k) => [k, lv.vars[k].label])) };
 }
 
 // Busca entre todas las variables las que más se relacionan con una salida
-export function descubrir({ nivel = 'muni', salida, excluir = [], pc = false }) {
-  const b = base(), lv = nivelDe(b, nivel, pc);
+export function descubrir({ nivel: pedido = 'muni', salida, excluir = [], pc = false }) {
+  const b = base(), nivel = elegirNivel(b, [salida], pedido).nivel, lv = nivelDe(b, nivel, pc);
   if (!lv?.vars[salida]) throw Object.assign(new Error('Variable no válida'), { status: 400 });
   const maxLag = lv.temporal ? 3 : 0;
   const fuera = new Set([salida, ...excluir]);
   // Variantes de la misma medida (por ejemplo importaciones de otro año o en unidades) no cuentan como hallazgo
-  const familia = (k) => (k.startsWith('imp_') ? 'imp' : k.startsWith('agpe_') ? 'agpe' : k.startsWith('tarifa') ? 'tarifa' : k.startsWith('colegios') || k === 'matricula' ? 'col' : k === 'salud' || k === 'hospitales' ? 'salud' : k);
+  const familia = (k) => (k.startsWith('imp_pan') ? 'imp' : k.startsWith('agpe_') ? 'agpe' : k.startsWith('tarifa') ? 'tarifa' : k.startsWith('colegios') || k === 'matricula' ? 'col' : k === 'salud' || k === 'hospitales' ? 'salud' : k);
   for (const k of Object.keys(lv.vars)) if (familia(k) === familia(salida)) fuera.add(k);
   // Los puntajes ya combinan otras variables: se dejan fuera para no encontrar relaciones obvias
   const res = Object.keys(lv.vars).filter((k) => !fuera.has(k) && !k.startsWith('score_')).map((k) => ({ k, ...corr(lv, k, salida, maxLag) }))
@@ -267,4 +338,106 @@ export function dispersion({ nivel = 'muni', x, y, lag = 0, pc = false }) {
   let out = pts;
   if (pts.length > 400) { const s = [...pts].sort((a, b) => a.x - b.x); const paso = s.length / 380; out = [...Array.from({ length: 380 }, (_, i) => s[Math.floor(i * paso)]), ...[...pts].sort((a, b) => b.y - a.y).slice(0, 20)]; }
   return { nivel, x, y, lag, n: pts.length, pts: out };
+}
+
+// ---------------- Inteligencia en el mapa ----------------
+const pctDe = (arr) => {
+  const vals = arr.map((v, i) => [v, i]).filter(([v]) => v != null).sort((a, b) => a[0] - b[0]);
+  const out = Array(arr.length).fill(null), n = vals.length;
+  vals.forEach(([, i], r) => { out[i] = n > 1 ? Math.round((r / (n - 1)) * 100) : 50; });
+  return out;
+};
+const mediana = (arr) => { const v = arr.filter((x) => x != null).sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : null; };
+const redondo = (x) => (x == null ? null : Math.abs(x) >= 100 ? Math.round(x) : Math.round(x * 100) / 100);
+
+// Una variable en el mapa: valor y percentil de cada municipio o departamento
+export function mapa({ nivel = 'dpto', k, pc = false }) {
+  const b = base(); if (nivel !== 'muni' && nivel !== 'dpto') nivel = 'dpto';
+  const lv = nivelDe(b, nivel, pc), V = lv.vars[k];
+  if (!V) throw Object.assign(new Error('Variable no válida'), { status: 400 });
+  const pct = pctDe(V.v);
+  return {
+    nivel, k, label: V.label, unidad: V.unidad, nota: V.nota || null, heredada: !!V.heredada,
+    mediana: redondo(mediana(V.v)),
+    valores: lv.ids.map((id, i) => ({ id: nivel === 'muni' ? lv.codes[i] : id, code: lv.codes[i], nombre: id, v: redondo(V.v[i]), pct: pct[i] })),
+  };
+}
+
+// Cómo está un lugar frente al país en todas las variables de su nivel
+export function perfil({ nivel = 'dpto', id, pc = false }) {
+  const b = base(); if (nivel !== 'muni' && nivel !== 'dpto') nivel = 'dpto';
+  const lv = nivelDe(b, nivel, pc);
+  const i = nivel === 'muni' ? lv.codes.indexOf(id) : lv.ids.indexOf(id);
+  if (i < 0) throw Object.assign(new Error('Lugar no encontrado'), { status: 404 });
+  const filas = Object.values(lv.vars).map((V) => {
+    const pct = pctDe(V.v);
+    return { k: V.k, label: V.label, grupo: V.grupo, unidad: V.unidad, heredada: !!V.heredada, v: redondo(V.v[i]), pct: pct[i], mediana: redondo(mediana(V.v)) };
+  }).filter((f) => f.v != null);
+  // Series mensuales disponibles para este lugar
+  const series = Object.keys(b.SERIE_META).filter((k) => !k.startsWith('imp_') && b.serieLugar(nivel, id, k)?.some((x) => x != null && x !== 0));
+  return { nivel, id, nombre: lv.ids[i], n: lv.n, filas, series };
+}
+
+// Serie de un lugar para una variable, con su nombre
+const lugarNombre = (b, nivel, id) => (nivel === 'pais' ? 'Colombia' : nivel === 'dpto' ? id : b.muni.ids[b.muni.codes.indexOf(id)] || id);
+function serieDe2(b, L, k) { return b.serieLugar(L.nivel, L.id, k); }
+function corrSeries(X, Y, maxLag = 3) {
+  const dx = dif(X), dy = dif(Y);
+  let best = null;
+  for (let lag = 0; lag <= maxLag; lag++) {
+    const [x, y] = pares(dx, dy, lag);
+    if (x.length < 6) continue;
+    const r = spearman(x, y);
+    if (r == null) continue;
+    if (!best || Math.abs(r) > Math.abs(best.r)) best = { r, n: x.length, lag, p: pval(r, x.length) };
+  }
+  if (!best) return null;
+  return { r: Math.round(best.r * 1000) / 1000, n: best.n, lag: best.lag, p: best.p != null ? Math.round(best.p * 10000) / 10000 : null, fuerza: fuerza(best.r, best.p) };
+}
+
+// Conexión entre (lugar A, variable X) y (lugar B, variable Y)
+export function conexion({ a, x, b: B, y, pc = false }) {
+  const b = base();
+  const SA = serieDe2(b, a, x), SB = serieDe2(b, B, y);
+  const nombre = { a: lugarNombre(b, a.nivel, a.id), b: lugarNombre(b, B.nivel, B.id) };
+  const etiqueta = (k) => b.SERIE_META[k]?.label || b.muni.vars[k]?.label || b.dpto.vars[k]?.label || k;
+  if (SA && SB) {
+    const c = corrSeries(SA, SB);
+    return { tipo: 'tiempo', nombre, x: { k: x, label: etiqueta(x) }, y: { k: y, label: etiqueta(y) }, meses: b.meses, serieA: SA, serieB: SB, ...(c || { r: null, fuerza: 'sin datos', n: 0, lag: 0, p: null }) };
+  }
+  // Sin series: posición de cada lugar en su variable dentro del país
+  const pos = (L, k) => {
+    if (L.nivel === 'pais') return null;
+    const lv = nivelDe(b, L.nivel, pc), V = lv.vars[k];
+    if (!V) return null;
+    const i = L.nivel === 'muni' ? lv.codes.indexOf(L.id) : lv.ids.indexOf(L.id);
+    if (i < 0) return null;
+    return { v: redondo(V.v[i]), pct: pctDe(V.v)[i], mediana: redondo(mediana(V.v)), unidad: V.unidad, label: V.label };
+  };
+  const pa = pos(a, x), pb = pos(B, y);
+  return { tipo: 'posicion', nombre, x: { k: x, label: pa?.label || etiqueta(x) }, y: { k: y, label: pb?.label || etiqueta(y) }, a: pa, b: pb, razon: x === y && pa?.v && pb?.v ? Math.round((pa.v / pb.v) * 100) / 100 : null };
+}
+
+// Qué se mueve con la serie de un lugar: recorre departamentos y país en todas las series
+export function sugerir({ a, x }) {
+  const b = base();
+  const SA = serieDe2(b, a, x);
+  if (!SA) throw Object.assign(new Error('Ese lugar no tiene serie mensual de esa variable'), { status: 400 });
+  const lugares = [{ nivel: 'pais', id: 'CO' }, ...b.dpto.ids.map((d) => ({ nivel: 'dpto', id: d }))];
+  const res = [];
+  for (const L of lugares) for (const y of Object.keys(b.SERIE_META)) {
+    if (L.nivel === a.nivel && L.id === a.id && y === x) continue;
+    const SB = b.serieLugar(L.nivel, L.id, y);
+    if (!SB || SB.filter((v) => v).length < 6) continue;
+    const c = corrSeries(SA, SB);
+    if (c && c.p != null && c.p <= 0.01 && Math.abs(c.r) >= 0.5) res.push({ b: L, y, ylabel: b.SERIE_META[y].label, nombre: lugarNombre(b, L.nivel, L.id), ...c });
+  }
+  res.sort((p, q) => Math.abs(q.r) - Math.abs(p.r));
+  return { a, x, probadas: lugares.length * Object.keys(b.SERIE_META).length, top: res.slice(0, 8) };
+}
+
+// Lista de series disponibles (para los selectores de conexiones)
+export function seriesMeta() {
+  const b = base();
+  return { meses: b.meses, series: Object.entries(b.SERIE_META).map(([k, M]) => ({ k, label: M.label, unidad: M.unidad, soloPais: k.startsWith('imp_') })) };
 }

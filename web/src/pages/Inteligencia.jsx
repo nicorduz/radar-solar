@@ -5,14 +5,15 @@ import { readLocal, writeLocal } from '../local.js';
 import NodeCanvas, { NODE_W } from '../components/NodeCanvas.jsx';
 import { Icon } from '../components/Icon.jsx';
 import { Spinner } from '../components/ui.jsx';
+import IntelMapa from '../components/IntelMapa.jsx';
 
 // Inteligencia profunda: el usuario arma salidas y entradas, y la red muestra qué se relaciona con qué y cuánto.
-const W = 1000, H0 = 540, PASO = 86;
+const W = 1000, H0 = 540, PASO = 108;
 const EJEMPLOS = [
-  { t: '¿Qué va con las importaciones de paneles?', nivel: 'dpto', pc: true, salidas: ['imp_usd_2025'], descubrir: true },
+  { t: '¿Qué va con las importaciones de paneles?', nivel: 'dpto', pc: true, salidas: ['imp_pan_usd'], descubrir: true },
   { t: '¿Dónde hay más colegios por habitante?', nivel: 'muni', pc: true, salidas: ['colegios'], descubrir: true },
   { t: '¿Qué acompaña a una tarifa alta?', nivel: 'muni', pc: false, salidas: ['tarifa'], descubrir: true },
-  { t: 'Autogeneradores nuevos e importaciones, mes a mes', nivel: 'mes', pc: false, salidas: ['imp_pan_usd'], entradas: ['agpe_altas', 'agpe_kw', 'secop', 'imp_bat_usd'] },
+  { t: 'Autogeneradores nuevos e importaciones, mes a mes', nivel: 'mes', pc: false, salidas: ['imp_pan_usd'], entradas: ['agpe_altas', 'agpe_kwn', 'secop_n', 'viv12', 'imp_bat_usd'] },
 ];
 const FUERZA_TXT = { fuerte: 'Relación fuerte', moderada: 'Relación moderada', 'débil': 'Relación débil', 'muy débil': 'Relación muy débil', 'sin evidencia': 'Sin evidencia de relación', 'sin datos': 'Sin datos suficientes' };
 const r2 = (x) => (x == null ? '—' : fmt(x, 2));
@@ -26,10 +27,39 @@ function lado(ids, kind, prev, H) {
   return out;
 }
 
-export default function Inteligencia() {
+const NIV_CORTO = { muni: 'Mpio', dpto: 'Depto', mes: 'Mes' };
+
+// Dos vistas: la red de relaciones entre variables y la inteligencia sobre el mapa
+export default function Inteligencia({ arg }) {
+  const [tab, setTab] = useState(arg === 'mapa' ? 'mapa' : 'relaciones');
+  const [vars, setVars] = useState(null);
+  const [err, setErr] = useState(null);
+  useEffect(() => { api('/intel/vars').then(setVars).catch((e) => setErr(e.message)); }, []);
+  useEffect(() => { if (arg === 'mapa' || arg === 'relaciones') setTab(arg); }, [arg]);
+  if (err && !vars) return <div className="page"><div className="alert err">{err}</div></div>;
+  if (!vars) return <Spinner />;
+  return (
+    <div className="page intel-page">
+      <div className="page-head">
+        <div>
+          <h1>Inteligencia profunda</h1>
+          <p className="muted small" style={{ margin: '4px 0 0', maxWidth: '82ch' }}>{tab === 'mapa'
+            ? 'Elige una variable para verla en el mapa, toca un municipio o departamento para compararlo con el país y une lugares con variables para ver qué se mueve con qué.'
+            : 'Pon a la derecha lo que quieres entender (las salidas) y a la izquierda lo que podría estar influyendo (las entradas). Cada curva muestra qué tan juntas se mueven: más gruesa es más fuerte, naranja cuando suben juntas y azul cuando una sube y la otra baja.'}</p>
+        </div>
+        <div className="seg" role="tablist" aria-label="Vista">
+          <button role="tab" aria-selected={tab === 'relaciones'} className={tab === 'relaciones' ? 'on' : ''} onClick={() => setTab('relaciones')}>Relaciones</button>
+          <button role="tab" aria-selected={tab === 'mapa'} className={tab === 'mapa' ? 'on' : ''} onClick={() => setTab('mapa')}>En el mapa</button>
+        </div>
+      </div>
+      {tab === 'mapa' ? <IntelMapa vars={vars} /> : <Relaciones vars={vars} />}
+    </div>
+  );
+}
+
+function Relaciones({ vars }) {
   const { paid } = useApp();
   const guardado = readLocal('rs_intel', null);
-  const [vars, setVars] = useState(null);
   const [nivel, setNivel] = useState(guardado?.nivel || 'muni');
   const [pc, setPc] = useState(guardado?.pc ?? true);
   const [entradas, setEntradas] = useState(guardado?.entradas || ['tarifa', 'turismo', 'ghi', 'agpe_est', 'pop']);
@@ -43,38 +73,35 @@ export default function Inteligencia() {
   const [buscando, setBuscando] = useState(false);
   const [hallazgos, setHallazgos] = useState(null);
 
-  useEffect(() => { api('/intel/vars').then(setVars).catch((e) => setErr(e.message)); }, []);
-  const lv = vars?.niveles?.[nivel];
-  const info = useMemo(() => Object.fromEntries((lv?.vars || []).map((v) => [v.k, v])), [lv]);
-  const temporal = nivel === 'mes';
+  // Todas las variables en un solo catálogo; el servidor elige dónde se pueden comparar juntas
+  const info = useMemo(() => Object.fromEntries(vars.vars.map((v) => [v.k, v])), [vars]);
+  const nivelReal = res?.nivel || nivel;
+  const temporal = nivelReal === 'mes';
+  const lv = vars.niveles[nivelReal];
   const porHab = pc && !temporal;
   const nombre = (k) => res?.nombres?.[k] || (porHab && info[k]?.conteo ? `${info[k]?.label} por 10.000 hab.` : info[k]?.label) || k;
 
-  // Al cambiar de nivel se quitan las variables que no existen en él
   useEffect(() => {
-    if (!lv) return;
     setEntradas((xs) => xs.filter((k) => info[k]));
     setSalidas((xs) => xs.filter((k) => info[k]));
-    setPos({});
-  }, [nivel, lv]);
+  }, [info]);
   useEffect(() => { writeLocal('rs_intel', { nivel, pc, entradas, salidas }); }, [nivel, pc, entradas, salidas]);
 
   useEffect(() => {
-    if (!lv) return;
     if (!salidas.length || !entradas.length) { setRes(null); return; }
     setErr(null);
-    const t = setTimeout(() => api('/intel/analizar', { method: 'POST', body: { nivel, pc: porHab, entradas, salidas } }).then((r) => {
+    const t = setTimeout(() => api('/intel/analizar', { method: 'POST', body: { nivel, pc, entradas, salidas } }).then((r) => {
       setRes(r);
       const best = [...r.enlaces].filter((e) => e.r != null).sort((a, b) => Math.abs(b.r) - Math.abs(a.r))[0];
       setSel((s) => (s && r.enlaces.some((e) => `${e.de}>${e.a}` === s) ? s : best ? `${best.de}>${best.a}` : null));
     }).catch((e) => setErr(e.message)), 180);
     return () => clearTimeout(t);
-  }, [nivel, porHab, entradas.join(), salidas.join(), lv]);
+  }, [nivel, pc, entradas.join(), salidas.join()]);
 
   const enlace = res?.enlaces.find((e) => `${e.de}>${e.a}` === sel);
   useEffect(() => {
     if (!enlace) { setDisp(null); return; }
-    api(`/intel/dispersion?nivel=${nivel}&x=${enlace.de}&y=${enlace.a}&lag=${enlace.lag || 0}&pc=${porHab ? 1 : 0}`).then(setDisp).catch(() => setDisp(null));
+    api(`/intel/dispersion?nivel=${nivelReal}&x=${enlace.de}&y=${enlace.a}&lag=${enlace.lag || 0}&pc=${porHab ? 1 : 0}`).then(setDisp).catch(() => setDisp(null));
   }, [sel, res]);
 
   const maxEnt = paid ? 12 : 3, maxSal = paid ? 4 : 1;
@@ -94,7 +121,7 @@ export default function Inteligencia() {
   const descubrir = async (salida) => {
     setBuscando(true); setHallazgos(null);
     try {
-      const r = await api('/intel/descubrir', { method: 'POST', body: { nivel, pc: porHab, salida, excluir: [...salidas] } });
+      const r = await api('/intel/descubrir', { method: 'POST', body: { nivel: nivelReal, pc: porHab, salida, excluir: [...salidas] } });
       setHallazgos({ salida, top: r.top, locked: r.locked });
       const nuevos = r.top.map((t) => t.k);
       setEntradas((xs) => [...new Set([...nuevos, ...xs])].slice(0, maxEnt));
@@ -102,7 +129,6 @@ export default function Inteligencia() {
     } catch (e) { setErr(e.message); } finally { setBuscando(false); }
   };
   const ejemplo = (e) => {
-    if (!paid && e.nivel !== 'muni') return;
     setNivel(e.nivel); setPc(e.pc); setSalidas(e.salidas); setPos({}); setHallazgos(null);
     if (e.entradas) setEntradas(e.entradas);
     if (e.descubrir) setTimeout(() => descubrirCon(e), 0);
@@ -113,18 +139,16 @@ export default function Inteligencia() {
     catch (x) { setErr(x.message); } finally { setBuscando(false); }
   };
 
-  if (err && !vars) return <div className="page"><div className="alert err">{err}</div></div>;
-  if (!vars) return <Spinner />;
-
   const H = Math.max(H0, entradas.length * PASO + 30, salidas.length * 130 + 30);
   const pin = lado(entradas, 'in', pos, H), pout = lado(salidas, 'out', pos, H);
   const beta = (x, y) => res?.modelos?.[y]?.beta?.[x];
+  const falta = (k) => !info[k]?.niveles.includes(nivelReal);
   const nodes = [
     ...entradas.map((k) => {
       const mejores = (res?.enlaces || []).filter((e) => e.de === k && e.r != null);
       const fuerte = mejores.sort((a, b) => Math.abs(b.r) - Math.abs(a.r))[0];
       return {
-        id: k, kind: 'in', ...pin[k], title: nombre(k), sub: info[k]?.unidad, tone: fuerte && fuerte.fuerza !== 'sin evidencia' ? '' : 'off',
+        id: k, kind: 'in', ...pin[k], title: nombre(k), sub: falta(k) ? `No existe por ${vars.niveles[nivelReal].label.toLowerCase()}` : info[k]?.unidad, tone: fuerte && fuerte.fuerza !== 'sin evidencia' ? '' : 'off',
         body: <div className="nc-body"><div className="nc-acts"><button className="link-btn small" onClick={() => poner(k, 'salida')}>Usar como salida</button><button className="link-btn small" onClick={() => quitar(k)}>Quitar</button></div></div>,
       };
     }),
@@ -147,30 +171,25 @@ export default function Inteligencia() {
   }));
   const links = (res?.entre || []).map((l) => ({ a: l.a, b: l.b, r: l.r }));
 
-  const libres = (lv?.vars || []).filter((v) => !entradas.includes(v.k) && !salidas.includes(v.k) && (!q || v.label.toLowerCase().includes(q.toLowerCase())));
+  const libres = vars.vars.filter((v) => !entradas.includes(v.k) && !salidas.includes(v.k) && (!q || v.label.toLowerCase().includes(q.toLowerCase())));
   const grupos = libres.reduce((a, v) => { (a[v.grupo] ||= []).push(v); return a; }, {});
   const orden = [...(res?.enlaces || [])].filter((e) => e.r != null).sort((a, b) => Math.abs(b.r) - Math.abs(a.r));
 
   return (
-    <div className="page intel-page">
-      <div className="page-head">
-        <div>
-          <h1>Inteligencia profunda</h1>
-          <p className="muted small" style={{ margin: '4px 0 0', maxWidth: '82ch' }}>Pon a la derecha lo que quieres entender (las salidas) y a la izquierda lo que podría estar influyendo (las entradas). Cada curva muestra qué tan juntas se mueven: más gruesa es más fuerte, naranja cuando suben juntas y azul cuando una sube y la otra baja.</p>
-        </div>
-      </div>
-
+    <>
       <div className="intel-bar">
         <div className="seg" role="group" aria-label="Qué se compara">
-          {Object.entries(vars.niveles).map(([k, l]) => <button key={k} className={nivel === k ? 'on' : ''} disabled={!paid && k !== 'muni'} onClick={() => { setNivel(k); setHallazgos(null); }}>{l.label}<span className="muted"> · {fmt(l.n)}</span></button>)}
+          {Object.entries(vars.niveles).map(([k, l]) => <button key={k} className={nivelReal === k ? 'on' : ''} disabled={res && !res.posibles?.includes(k)} title={res && !res.posibles?.includes(k) ? 'Las variables elegidas no existen juntas en este nivel' : undefined} onClick={() => { setNivel(k); setHallazgos(null); }}>{l.label}<span className="muted"> · {fmt(l.n)}</span></button>)}
         </div>
         {!temporal && <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={pc} onChange={(e) => setPc(e.target.checked)} />Contar por cada 10.000 habitantes</label>}
-        {temporal && <span className="small muted">{lv.desde} a {lv.hasta}. Se comparan los cambios de un mes a otro y se prueba si una entrada se adelanta hasta 3 meses.</span>}
+        {temporal && <span className="small muted">{lv?.desde} a {lv?.hasta}. Se comparan los cambios de un mes a otro y se prueba si una entrada se adelanta hasta 3 meses.</span>}
       </div>
       <div className="intel-ej" role="group" aria-label="Ejemplos">
-        {EJEMPLOS.map((e) => <button key={e.t} className="chip" disabled={!paid && e.nivel !== 'muni'} onClick={() => ejemplo(e)}>{e.t}</button>)}
+        {EJEMPLOS.map((e) => <button key={e.t} className="chip" onClick={() => ejemplo(e)}>{e.t}</button>)}
       </div>
-      {!paid && <div className="alert small">En la prueba puedes comparar municipios con hasta 3 entradas y 1 salida. Departamentos, meses y redes más grandes están en el plan completo.</div>}
+      {res?.faltan?.length > 0 && <div className="alert small">{res.faltan.map((k) => info[k]?.label || k).join(', ')} no existe{res.faltan.length > 1 ? 'n' : ''} por {vars.niveles[nivelReal].label.toLowerCase()}, así que se deja{res.faltan.length > 1 ? 'n' : ''} por fuera. {res.faltan.map((k) => info[k]?.niveles.map((n) => vars.niveles[n].label.toLowerCase()).join(' o ')).filter(Boolean).length ? `Se puede comparar por ${res.faltan.map((k) => info[k]?.niveles.map((n) => vars.niveles[n].label.toLowerCase()).join(' o ')).join('; ')}.` : ''}</div>}
+      {res && nivelReal !== nivel && <div className="alert small">Se compara por {vars.niveles[nivelReal].label.toLowerCase()} porque así existen todas las variables elegidas.</div>}
+      {!paid && <div className="alert small">En la prueba la red tiene hasta 3 entradas y 1 salida. Redes más grandes están en el plan completo.</div>}
       {err && <div className="alert err small">{err}</div>}
 
       <div className="intel-main">
@@ -182,7 +201,7 @@ export default function Inteligencia() {
               <b className="small">{g}</b>
               {xs.map((v) => (
                 <div key={v.k} className="intel-var" draggable onDragStart={(e) => { e.dataTransfer.setData('text/nc-item', v.k); e.dataTransfer.effectAllowed = 'copy'; }}>
-                  <span title={v.nota || undefined}>{porHab && v.conteo ? `${v.label} por 10.000 hab.` : v.label}</span>
+                  <span title={v.nota || undefined}>{porHab && v.conteo ? `${v.label} por 10.000 hab.` : v.label}<span className="intel-niv" aria-label={`Existe por ${v.niveles.map((n) => vars.niveles[n].label.toLowerCase()).join(', ')}`}>{v.niveles.map((n) => <i key={n} className={n === nivelReal ? 'on' : ''}>{NIV_CORTO[n]}</i>)}</span></span>
                   <span className="intel-var-b">
                     <button className="btn xs" onClick={() => poner(v.k, 'entrada')} aria-label={`${v.label} como entrada`}>Entrada</button>
                     <button className="btn xs" onClick={() => poner(v.k, 'salida')} aria-label={`${v.label} como salida`}>Salida</button>
@@ -218,9 +237,9 @@ export default function Inteligencia() {
           <div>
             <h2 id="intel-det-t" className="h3">{nombre(enlace.de)} → {nombre(enlace.a)}</h2>
             <p className="intel-big"><b className={enlace.r < 0 ? 'neg' : 'pos'}>{enlace.r > 0 ? '+' : '−'}{fmt(Math.abs(enlace.r), 2)}</b><span>{FUERZA_TXT[enlace.fuerza]}</span></p>
-            <p className="small">{explicar(enlace, nombre, nivel, temporal)}</p>
+            <p className="small">{explicar(enlace, nombre, nivelReal, temporal)}</p>
             <dl className="kv small">
-              <dt>Casos comparados</dt><dd>{fmt(enlace.n)} {nivel === 'muni' ? 'municipios' : nivel === 'dpto' ? 'departamentos' : 'meses'}</dd>
+              <dt>Casos comparados</dt><dd>{fmt(enlace.n)} {nivelReal === 'muni' ? 'municipios' : nivelReal === 'dpto' ? 'departamentos' : 'meses'}</dd>
               <dt>Probabilidad de que sea azar</dt><dd>{enlace.p == null ? '—' : enlace.p < 0.001 ? 'menos de 0,1 %' : `${fmt(enlace.p * 100, 1)} %`}</dd>
               {beta(enlace.de, enlace.a) != null && entradas.length > 1 && <><dt>Peso junto a las demás entradas</dt><dd>{r2(beta(enlace.de, enlace.a))}</dd></>}
               {temporal && <><dt>Adelanto</dt><dd>{enlace.lag ? `${enlace.lag} mes${enlace.lag > 1 ? 'es' : ''}` : 'Mismo mes'}</dd></>}
@@ -245,7 +264,7 @@ export default function Inteligencia() {
           <p className="small muted" style={{ margin: 0 }}>Correlación por rangos (Spearman): va de −1 a +1 y resiste valores extremos. El peso en el modelo reparte la influencia cuando las entradas se miran juntas. Una relación fuerte no prueba que una cosa cause la otra.</p>
         </section>
       )}
-    </div>
+    </>
   );
 }
 

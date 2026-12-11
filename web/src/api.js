@@ -58,7 +58,7 @@ export const METRICS = {
   solar30_mw: { label: 'MW solares a 30 km', short: 'MW solar 30 km', get: (d) => d.solar30_mw, f: (v) => fmt(v), unit: 'MW', log: true },
 };
 
-export const PROFILE_ICONS = { instalador: 'home', proveedor: 'box', desarrollador: 'bolt', servicios: 'wrench', demanda: 'chart' };
+export const PROFILE_ICONS = { instalador: 'home', proveedor: 'box', desarrollador: 'bolt', servicios: 'wrench', demanda: 'chart', propietario: 'building' };
 
 // Las celdas que empiezan con = + - @ (o tabulador) se marcan como texto para que Excel no las ejecute como fórmula
 const celda = (v) => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t) && !/^-?\d+([.,]\d+)?$/.test(t)) t = "'" + t; return `"${t.replace(/"/g, '""')}"`; };
