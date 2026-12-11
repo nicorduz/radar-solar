@@ -441,3 +441,92 @@ export function seriesMeta() {
   const b = base();
   return { meses: b.meses, series: Object.entries(b.SERIE_META).map(([k, M]) => ({ k, label: M.label, unidad: M.unidad, soloPais: k.startsWith('imp_') })) };
 }
+
+// ---------- Red entre lugares elegidos ----------
+// Cada nodo es (lugar, variable). Las aristas salen de tres fuentes:
+// · tiempo: ambos nodos tienen serie mensual → correlación de las variaciones con adelanto de hasta 3 meses;
+// · brecha: misma variable en dos lugares sin serie → diferencia de percentiles;
+// · país: cada nodo frente a la mediana nacional (y frente a la serie nacional si existe).
+// Aparte, la estructura nacional: Spearman entre las variables elegidas a lo largo de todos los lugares del nivel.
+const posLugar = (b, L, k, pc) => {
+  const lv = nivelDe(b, L.nivel, pc), V = lv.vars[k];
+  if (!V) return null;
+  const i = L.nivel === 'muni' ? lv.codes.indexOf(L.id) : lv.ids.indexOf(L.id);
+  if (i < 0) return null;
+  const pct = pctDe(V.v), med = mediana(V.v);
+  const orden = V.v.filter((x) => x != null).length;
+  return { v: redondo(V.v[i]), pct: pct[i], mediana: redondo(med), razon: med ? Math.round((V.v[i] / med) * 100) / 100 : null, unidad: V.unidad, label: V.label, grupo: V.grupo, heredada: !!V.heredada, n: orden, puesto: V.v[i] == null ? null : 1 + V.v.filter((x) => x != null && x > V.v[i]).length };
+};
+
+// Referencias financieras simples por lugar: sistema residencial de 6 kWp y comercial de 100 kWp.
+// Mismo CAPEX por kWp para ambos (supuesto de la plataforma); retorno simple, sin financiación ni degradación.
+function finanzas(L, capexKwp) {
+  const ms = L.nivel === 'muni' ? [store.byCode.get(L.id)].filter(Boolean) : store.municipios.filter((m) => m.dpto === L.id);
+  if (!ms.length) return null;
+  const w = (f) => { let s = 0, p = 0; for (const m of ms) { const v = f(m); if (v == null || !Number.isFinite(v)) continue; const q = m.pop || 1; s += v * q; p += q; } return p ? s / p : null; };
+  const ghi = w((m) => m.ghi), tr = w((m) => m.tarifa_ult || m.tarifa), tc = w((m) => m.tarifa_com);
+  if (!ghi) return null;
+  const yld = ghi * 365 * 0.78;
+  const caso = (kwp, t) => (t ? { kwp, kwh: Math.round(yld * kwp), ahorro: Math.round(yld * kwp * t), capex: Math.round(capexKwp * kwp), anos: Math.round(((capexKwp * kwp) / (yld * kwp * t)) * 10) / 10 } : null);
+  return { ghi: redondo(ghi), yld: Math.round(yld), tarifa_res: tr ? Math.round(tr) : null, tarifa_com: tc ? Math.round(tc) : null, capex_kwp: capexKwp, residencial: caso(6, tr), comercial: caso(100, tc), municipios: ms.length };
+}
+
+export function red({ lugares = [], modo = 'entre', pc = false, globales = [], capexKwp = 3.5e6 }) {
+  const b = base();
+  const nodos = [], aristas = [];
+  const conSerie = (L, k) => { const s = b.serieLugar(L.nivel, L.id, k); return s && s.filter((v) => v).length >= 6 ? s : null; };
+  for (const L of lugares) {
+    const nombre = lugarNombre(b, L.nivel, L.id);
+    for (const k of L.vars) {
+      const p = posLugar(b, L, k, pc);
+      if (!p) continue;
+      nodos.push({ id: `${L.nivel}|${L.id}|${k}`, lugar: { nivel: L.nivel, id: L.id, nombre }, k, ...p, serie: !!conSerie(L, k) });
+    }
+  }
+  const glob = globales.filter((k) => b.SERIE_META[k]).map((k) => ({ id: `pais|CO|${k}`, lugar: { nivel: 'pais', id: 'CO', nombre: 'Colombia' }, k, label: b.SERIE_META[k].label, unidad: b.SERIE_META[k].unidad, global: true, serie: true }));
+  const todos = [...nodos, ...glob];
+  const serieDeNodo = (n) => b.serieLugar(n.lugar.nivel, n.lugar.id, n.k);
+  const entre = modo === 'entre' || modo === 'ambos', pais = modo === 'pais' || modo === 'ambos';
+  for (let i = 0; i < todos.length; i++) for (let j = i + 1; j < todos.length; j++) {
+    const A = todos[i], B = todos[j];
+    const mismoLugar = A.lugar.nivel === B.lugar.nivel && A.lugar.id === B.lugar.id;
+    if (mismoLugar && !A.global) {
+      // Dentro de un mismo lugar solo se relacionan variables con serie
+      if (A.serie && B.serie) { const c = corrSeries(serieDeNodo(A), serieDeNodo(B)); if (c && c.r != null) aristas.push({ a: A.id, b: B.id, tipo: 'tiempo', ...c }); }
+      continue;
+    }
+    if (!entre && !A.global && !B.global) continue;
+    if (A.serie && B.serie) {
+      const c = corrSeries(serieDeNodo(A), serieDeNodo(B));
+      if (c && c.r != null) aristas.push({ a: A.id, b: B.id, tipo: 'tiempo', ...c });
+    } else if (!A.global && !B.global && A.k === B.k && A.pct != null && B.pct != null) {
+      aristas.push({ a: A.id, b: B.id, tipo: 'brecha', brecha: A.pct - B.pct, razon: A.v && B.v ? Math.round((A.v / B.v) * 100) / 100 : null });
+    }
+  }
+  if (pais) {
+    for (const n of nodos) {
+      const e = { a: n.id, b: `pais|CO|${n.k}`, tipo: 'pais', desvio: n.pct == null ? null : n.pct - 50, razon: n.razon };
+      if (n.serie) { const S = b.serieLugar('pais', 'CO', n.k); const c = S ? corrSeries(serieDeNodo(n), S) : null; if (c) Object.assign(e, { r: c.r, lag: c.lag, p: c.p, fuerza: c.fuerza, n: c.n }); }
+      aristas.push(e);
+    }
+  }
+  // Estructura nacional entre las variables elegidas, por nivel
+  const estructura = [];
+  for (const nivel of ['muni', 'dpto']) {
+    const ks = [...new Set(nodos.filter((n) => n.lugar.nivel === nivel).map((n) => n.k))];
+    if (ks.length < 2) continue;
+    const lv = nivelDe(b, nivel, pc);
+    for (let i = 0; i < ks.length; i++) for (let j = i + 1; j < ks.length; j++) {
+      const X = lv.vars[ks[i]]?.v, Y = lv.vars[ks[j]]?.v;
+      if (!X || !Y) continue;
+      const [x, y] = pares(X, Y);
+      if (x.length < 8) continue;
+      const r = spearman(x, y); if (r == null) continue;
+      const p = pval(r, x.length);
+      estructura.push({ nivel, x: ks[i], y: ks[j], xl: lv.vars[ks[i]].label, yl: lv.vars[ks[j]].label, r: Math.round(r * 1000) / 1000, p: p != null ? Math.round(p * 10000) / 10000 : null, n: x.length, fuerza: fuerza(r, p) });
+    }
+  }
+  estructura.sort((p, q) => Math.abs(q.r) - Math.abs(p.r));
+  const fin = lugares.filter((L) => L.nivel !== 'pais').map((L) => ({ lugar: lugarNombre(b, L.nivel, L.id), nivel: L.nivel, id: L.id, ...finanzas(L, capexKwp) }));
+  return { modo, pc, nodos: todos, aristas, estructura: estructura.slice(0, 20), finanzas: fin, meses: { desde: b.meses[0], hasta: b.meses.at(-1) } };
+}

@@ -44,7 +44,7 @@ export default function Inteligencia({ arg }) {
         <div>
           <h1>Inteligencia profunda</h1>
           <p className="muted small" style={{ margin: '4px 0 0', maxWidth: '82ch' }}>{tab === 'mapa'
-            ? 'Elige una variable para verla en el mapa, toca un municipio o departamento para compararlo con el país y une lugares con variables para ver qué se mueve con qué.'
+            ? 'Toca municipios o departamentos en el mapa, elige qué variables mirar de cada uno y decide si relacionarlos entre ellos o con el país. Luego genera un reporte con lectura financiera.'
             : 'Pon a la derecha lo que quieres entender (las salidas) y a la izquierda lo que podría estar influyendo (las entradas). Cada curva muestra qué tan juntas se mueven: más gruesa es más fuerte, naranja cuando suben juntas y azul cuando una sube y la otra baja.'}</p>
         </div>
         <div className="seg" role="tablist" aria-label="Vista">
